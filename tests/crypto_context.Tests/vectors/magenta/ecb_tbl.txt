@@ -1,0 +1,47 @@
+These tests exercise every entry in the table which implements the
+function f - Equation (1) from "The MAGENTA Block Cipher Algorithm."
+Selecting key and plaintext equal to zero suffices to obtain complete
+coverage.
+
+
+=========================
+
+FILENAME:  "ecb_tbl.txt"
+
+Electronic Codebook (ECB) Mode
+Tables Known Answer Tests
+
+Algorithm Name: MAGENTA
+Principal Submitter: Dr. Klaus Huber
+
+==========
+
+KEYSIZE=128
+
+
+I=1
+KEY=00000000000000000000000000000000
+PT=00000000000000000000000000000000
+CT=CA7D2B729FF35FBD75E8C72E8049F7D4
+
+==========
+
+KEYSIZE=192
+
+
+I=1
+KEY=000000000000000000000000000000000000000000000000
+PT=00000000000000000000000000000000
+CT=CA7D2B729FF35FBD75E8C72E8049F7D4
+
+==========
+
+KEYSIZE=256
+
+
+I=1
+KEY=0000000000000000000000000000000000000000000000000000000000000000
+PT=00000000000000000000000000000000
+CT=F0F66C085C77CA9433C95E0300C71891
+
+==========
