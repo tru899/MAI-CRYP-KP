@@ -25,7 +25,7 @@ public class SymmetricCipher
     private PaddingMode pad_mode;
     private ISymmetricCipher cipher_text;
     private byte[]? initial_vector;
-    private object[] param;
+    private readonly long delta;
 
     public SymmetricCipher(byte[] keys, EncryptionMode encrypt_mode, PaddingMode pad_mode, ISymmetricCipher cipher_text, byte[]? initial_vector = null, params object[] param)
     {
@@ -38,7 +38,6 @@ public class SymmetricCipher
         this.pad_mode = pad_mode;
         this.initial_vector = initial_vector;
         this.cipher_text = cipher_text;
-        this.param = param ?? [];
         cipher_text.SetKey(keys);
 
         if (initial_vector != null && initial_vector.Length != cipher_text.BlockSize)
@@ -53,16 +52,24 @@ public class SymmetricCipher
 
         if (encrypt_mode == EncryptionMode.RD)
         {
-            if (this.param.Length == 0) throw new ArgumentException("RD needs delta in params");
+            if (param == null || param.Length == 0) throw new ArgumentException("RD needs delta in params");
 
-            long delta;
+            object step = param[0];
+            if (step is double d && !double.IsInteger(d)
+                || step is float f && !float.IsInteger(f)
+                || step is decimal m && !decimal.IsInteger(m)
+                || step is bool or char)
+            {
+                throw new ArgumentException("delta must be an integer", nameof(param));
+            }
+
             try
             {
-                delta = Convert.ToInt64(this.param[0]);
+                delta = Convert.ToInt64(step);
             }
-            catch (Exception)
+            catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
             {
-                throw new ArgumentException("delta must be an integer");
+                throw new ArgumentException("delta must be an integer in the range of long", nameof(param), ex);
             }
 
             if (delta <= 0 || delta % 2 == 0) throw new ArgumentException("delta must be positive and odd");
@@ -120,8 +127,6 @@ public class SymmetricCipher
 
     byte[] RemovePadding(byte[] data, int blockSize)
     {
-        if (data.Length == 0) { return data; }
-
         if (pad_mode == PaddingMode.ZEROS)
         {
             int last = data.Length;
@@ -132,6 +137,7 @@ public class SymmetricCipher
             return data[..last];
         }
 
+        if (data.Length == 0) throw new ArgumentException("missing padding block");
         int n = data[data.Length - 1];
         if (n < 1 || n > blockSize || n > data.Length)
         {
@@ -149,11 +155,11 @@ public class SymmetricCipher
 
 
     // HELPERS
-    private static void Add(byte[] ctr, long delta)
+    private static void Add(byte[] ctr, Int128 delta)
     {
         for (int i = ctr.Length - 1; i >= 0 && delta != 0; i--)
         {
-            long sum = ctr[i] + (delta & 0xFF);
+            int sum = ctr[i] + (int)(delta & 0xFF);
             ctr[i] = (byte)sum;
             delta = (delta >> 8) + (sum >> 8);
         }
@@ -357,10 +363,6 @@ public class SymmetricCipher
         byte[] prev = initial_vector;
         if (prev == null) throw new ArgumentException("initial vector is null");
 
-        if (param.Length == 0) throw new ArgumentException("RD needs delta in params");
-        long delta = Convert.ToInt64(param[0]);
-        if (delta <= 0 || delta % 2 == 0) throw new ArgumentException("delta must be positive and odd");
-
         long start = block_index;
 
         Parallel.For(0, blocks, i =>
@@ -368,7 +370,7 @@ public class SymmetricCipher
             int last = Math.Min((i + 1) * block_size, data.Length);
             byte[] block = data[(i * block_size)..last];
             byte[] ctr = (byte[])prev.Clone();
-            Add(ctr, (start + i) * delta);
+            Add(ctr, ((Int128)start + i) * delta);
 
             byte[] ctr_encrypted = cipher_text.Encrypt(ctr);
             byte[] encrypted = Bytes.Xor(block, ctr_encrypted);

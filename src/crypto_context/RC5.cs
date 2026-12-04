@@ -29,6 +29,7 @@ public sealed class Rc5 : ISymmetricCipher
 
     public void SetKey(byte[] key)
     {
+        if (key == null) throw new ArgumentNullException(nameof(key));
         if (key.Length > 255) { throw new ArgumentOutOfRangeException(nameof(key), key.Length, "b = 0...255 байт"); }
 
         int u = _w / 8;
@@ -41,26 +42,27 @@ public sealed class Rc5 : ISymmetricCipher
         }
 
         int t = 2 * (_r + 1);
-        var _s = new ulong[t];
-        _s[0] = _p;
+        var s = new ulong[t];
+        s[0] = _p;
 
         for (int i = 1; i < t; i++)
         {
-            _s[i] = (_s[i - 1] + _q) & _mask;            
+            s[i] = (s[i - 1] + _q) & _mask;            
         }
 
         ulong a = 0, b = 0;
         for (int k = 0, i = 0, j = 0; k < 3 * Math.Max(t, c); k++, i = (i + 1) % t, j = (j + 1) % c)
         {
-            a = _s[i] = RotateLeft((_s[i] + a + b) & _mask, 3);
+            a = s[i] = RotateLeft((s[i] + a + b) & _mask, 3);
             b = l[j] = RotateLeft((l[j] + a + b) & _mask, a + b);
         }
 
-        this._s = _s;
+        _s = s;
     }
 
     public byte[] Encrypt(byte[] block)
     {
+        CheckBlock(block);
         var (a, b) = FromBytes(block);
         a = (a + _s[0]) & _mask;
         b = (b + _s[1]) & _mask;
@@ -76,6 +78,7 @@ public sealed class Rc5 : ISymmetricCipher
 
     public byte[] Decrypt(byte[] block)
     {
+        CheckBlock(block);
         var (a, b) = FromBytes(block);
 
         for (int i = _r; i >= 1; i--)
@@ -87,6 +90,13 @@ public sealed class Rc5 : ISymmetricCipher
         b = (b - _s[1]) & _mask;
         a = (a - _s[0]) & _mask;
         return ToBytes(a, b);
+    }
+
+    private void CheckBlock(byte[] block)
+    {
+        if (block == null) throw new ArgumentNullException(nameof(block));
+        if (_s.Length == 0) throw new InvalidOperationException("key is not set");
+        if (block.Length != BlockSize) throw new ArgumentException("wrong block length", nameof(block));
     }
 
     private ulong Odd(decimal fraction)
