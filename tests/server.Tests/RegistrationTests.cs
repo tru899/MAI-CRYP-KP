@@ -2,32 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Npgsql;
 
 namespace server.Tests;
 
-public class PostgresFactAttribute : FactAttribute
-{
-    public PostgresFactAttribute()
-    {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TEST_POSTGRES")))
-            Skip = "set TEST_POSTGRES to a test database connection string";
-    }
-}
-
 public class RegistrationTests
 {
-    private static async Task<WebApplication> StartServer(NpgsqlDataSource database)
-    {
-        WebApplicationBuilder builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        WebApplication app = builder.Build();
-        await Registration.Map(app, database);
-        await app.StartAsync();
-        return app;
-    }
-
     private static async Task<HttpStatusCode> Register(HttpClient client, string? login, string? password)
     {
         using HttpResponseMessage response = await client.PostAsJsonAsync("/register", new { login, password });
@@ -37,16 +17,9 @@ public class RegistrationTests
     [PostgresFact]
     public async Task Register_ValidatesAndPersistsUsers()
     {
-        string schema = $"registration_test_{Guid.NewGuid():N}";
-        NpgsqlConnectionStringBuilder settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("TEST_POSTGRES"));
-        await using NpgsqlDataSource admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await using NpgsqlCommand create = admin.CreateCommand($"CREATE SCHEMA {schema}");
-        await create.ExecuteNonQueryAsync();
-        try
+        await ServerTest.WithDatabase(async database =>
         {
-            settings.SearchPath = schema;
-            await using NpgsqlDataSource database = NpgsqlDataSource.Create(settings.ConnectionString);
-            await using (WebApplication app = await StartServer(database))
+            await using (WebApplication app = await ServerTest.StartServer(database))
             {
                 using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
                 Assert.Equal(HttpStatusCode.BadRequest, await Register(client, null, "first"));
@@ -65,7 +38,7 @@ public class RegistrationTests
                 await app.StopAsync();
             }
 
-            await using (WebApplication app = await StartServer(database))
+            await using (WebApplication app = await ServerTest.StartServer(database))
             {
                 using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
                 Assert.Equal(HttpStatusCode.Conflict, await Register(client, "alice", "other"));
@@ -90,11 +63,6 @@ public class RegistrationTests
             Assert.Equal(2, salts.Count);
             Assert.NotEqual(salts[0], salts[1]);
             Assert.NotEqual(hashes[0], hashes[1]);
-        }
-        finally
-        {
-            await using NpgsqlCommand drop = admin.CreateCommand($"DROP SCHEMA {schema} CASCADE");
-            await drop.ExecuteNonQueryAsync();
-        }
+        });
     }
 }
