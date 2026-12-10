@@ -30,6 +30,129 @@ public class FilesTests
             file => file.GetProperty("size").GetInt64());
     }
 
+    private static async Task<HttpStatusCode> Upload(HttpClient client, string path, byte[] bytes)
+    {
+        using ByteArrayContent content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using HttpResponseMessage response = await client.PostAsync("/files?path=" + Uri.EscapeDataString(path), content);
+        return response.StatusCode;
+    }
+
+    [PostgresFact]
+    public async Task Upload_StoresEachUsersBytesAndRejectsDuplicates()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient alice = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                using HttpClient bob = new HttpClient { BaseAddress = alice.BaseAddress };
+                Assert.Equal(HttpStatusCode.Unauthorized, await Upload(alice, "/docs/report.bin", [1]));
+                Assert.Empty(data.EnumerateFileSystemInfos());
+                long alice_id = await SignIn(alice, "alice");
+                long bob_id = await SignIn(bob, "bob");
+
+                const string path = "/docs/отчёт 1.bin";
+                byte[] plain = new byte[160003];
+                new Random(1).NextBytes(plain);
+                Assert.Equal(HttpStatusCode.Created, await Upload(alice, path, plain));
+                Assert.Empty(await GetFiles(bob));
+                Assert.Equal(HttpStatusCode.Created, await Upload(bob, path, []));
+                Assert.Equal(HttpStatusCode.Conflict, await Upload(alice, path, [1, 2, 3]));
+                Assert.Equal(new Dictionary<string, long> { [path] = plain.Length }, await GetFiles(alice));
+                Assert.Equal(new Dictionary<string, long> { [path] = 0 }, await GetFiles(bob));
+
+                string alice_dir = Path.Combine(data.FullName, alice_id.ToString(CultureInfo.InvariantCulture));
+                string bob_dir = Path.Combine(data.FullName, bob_id.ToString(CultureInfo.InvariantCulture));
+                Assert.Equal(plain, await File.ReadAllBytesAsync(Path.Combine(alice_dir, "docs", "отчёт 1.bin")));
+                Assert.Empty(await File.ReadAllBytesAsync(Path.Combine(bob_dir, "docs", "отчёт 1.bin")));
+                foreach (string invalid in new[] { "", "/", "relative", "/docs/", "/docs//a", "/../other" })
+                {
+                    Assert.Equal(HttpStatusCode.BadRequest, await Upload(alice, invalid, [1]));
+                }
+                Assert.Equal(HttpStatusCode.Conflict, await Upload(alice, "/docs", [1]));
+                Assert.Equal(HttpStatusCode.Conflict, await Upload(alice, path + "/nested", [1]));
+
+                byte[] first = [1, 2, 0], second = [0, 9];
+                HttpStatusCode[] codes = await Task.WhenAll(Upload(alice, "/race.bin", first), Upload(alice, "/race.bin", second));
+                Assert.Contains(HttpStatusCode.Created, codes);
+                Assert.Contains(HttpStatusCode.Conflict, codes);
+                Assert.Equal(codes[0] == HttpStatusCode.Created ? first : second, await File.ReadAllBytesAsync(Path.Combine(alice_dir, "race.bin")));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
+    private class InterruptedBody : HttpContent
+    {
+        public TaskCompletionSource Interrupt { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(new byte[65536]);
+            await stream.FlushAsync();
+            await Interrupt.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            throw new IOException("test upload interrupted");
+        }
+    }
+
+    private static async Task WaitForFileCount(string directory, int count)
+    {
+        using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!Directory.Exists(directory) || Directory.GetFiles(directory).Length != count)
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+    }
+
+    [PostgresFact]
+    public async Task Upload_InterruptedBodyStaysHiddenAndCanBeRetried()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                long id = await SignIn(client, "alice");
+                string directory = Path.Combine(data.FullName, id.ToString(CultureInfo.InvariantCulture));
+                using InterruptedBody body = new InterruptedBody();
+                Task<HttpResponseMessage> upload = client.PostAsync("/files?path=/partial.bin", body);
+                try
+                {
+                    await WaitForFileCount(directory, 1);
+                    Assert.Empty(await GetFiles(client));
+                }
+                finally
+                {
+                    body.Interrupt.TrySetResult();
+                }
+                await Assert.ThrowsAsync<HttpRequestException>(() => upload);
+                await WaitForFileCount(directory, 0);
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, "/partial.bin", [7]));
+                Assert.Equal(new Dictionary<string, long> { ["/partial.bin"] = 1 }, await GetFiles(client));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
     [PostgresFact]
     public async Task ListFiles_UsesOnlyTheTokenOwnersDirectory()
     {

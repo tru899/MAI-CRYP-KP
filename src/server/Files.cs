@@ -1,10 +1,13 @@
 using System.Globalization;
+using Microsoft.AspNetCore.Http.Features;
 using Npgsql;
 
 namespace server;
 
 public static class Files
 {
+    private const string UPLOAD_PREFIX = ".kursach-upload-";
+
     private class FileEntry
     {
         public required string Path { get; init; }
@@ -15,6 +18,7 @@ public static class Files
     {
         string data_directory = Path.GetFullPath(app.Configuration["DataDirectory"] ?? "data", app.Environment.ContentRootPath);
         app.MapGet("/files", (HttpContext context, CancellationToken token) => ListFiles(database, data_directory, context, token));
+        app.MapPost("/files", (HttpContext context, CancellationToken token) => UploadFile(database, data_directory, context, token));
     }
 
     private static async Task<IResult> ListFiles(NpgsqlDataSource database, string data_directory, HttpContext context, CancellationToken token)
@@ -27,7 +31,7 @@ public static class Files
             return Results.Unauthorized();
         }
 
-        string user_path = Path.Combine(data_directory, user_id.Value.ToString(CultureInfo.InvariantCulture));
+        string user_path = UserDirectory(data_directory, user_id.Value);
         DirectoryInfo directory = new DirectoryInfo(user_path);
         List<FileEntry> files = [];
         if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return Results.Ok(files);
@@ -41,10 +45,103 @@ public static class Files
         foreach (FileInfo file in directory.EnumerateFiles("*", options))
         {
             token.ThrowIfCancellationRequested();
+            if (IsPendingUpload(file.Name)) continue;
             string path = Path.GetRelativePath(user_path, file.FullName).Replace(Path.DirectorySeparatorChar, '/');
             files.Add(new FileEntry { Path = "/" + path, Size = file.Length });
         }
         files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
         return Results.Ok(files);
+    }
+
+    private static string UserDirectory(string data_directory, long user_id) =>
+        Path.Combine(data_directory, user_id.ToString(CultureInfo.InvariantCulture));
+
+    private static bool IsPendingUpload(string name) =>
+        name.StartsWith(UPLOAD_PREFIX, StringComparison.OrdinalIgnoreCase)
+        && Guid.TryParseExact(name.AsSpan(UPLOAD_PREFIX.Length), "N", out _);
+
+    private static bool IsValidName(string name)
+    {
+        if (name.Length == 0 || name is "." or ".." || IsPendingUpload(name)) return false;
+        if (OperatingSystem.IsWindows() && (name.EndsWith('.') || name.EndsWith(' '))) return false;
+        return !name.Contains('\\') && name.IndexOfAny(Path.GetInvalidFileNameChars()) == -1;
+    }
+
+    private static bool EnsureDirectory(string path)
+    {
+        try
+        {
+            DirectoryInfo directory = Directory.CreateDirectory(path);
+            return !directory.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (IOException) when (Path.Exists(path))
+        {
+            return false;
+        }
+    }
+
+    private static async Task<IResult> UploadFile(NpgsqlDataSource database, string data_directory, HttpContext context, CancellationToken token)
+    {
+        long? user_id = await Sessions.GetUserId(database, context.Request, token);
+        if (user_id == null)
+        {
+            context.Response.Headers.WWWAuthenticate = "Bearer";
+            return Results.Unauthorized();
+        }
+
+        var paths = context.Request.Query["path"];
+        if (paths.Count != 1 || paths[0] is not string path || !path.StartsWith('/'))
+            return Results.BadRequest("expected an absolute file path");
+        string[] parts = path[1..].Split('/');
+        if (!parts.All(IsValidName)) return Results.BadRequest("invalid file path");
+
+        try
+        {
+            string directory = UserDirectory(data_directory, user_id.Value);
+            if (!EnsureDirectory(directory)) return Results.Conflict("directory is unavailable");
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                directory = Path.Combine(directory, parts[i]);
+                if (!EnsureDirectory(directory)) return Results.Conflict("directory is unavailable");
+            }
+
+            string destination = Path.Combine(directory, parts[^1]);
+            if (Path.Exists(destination)) return Results.Conflict("file already exists");
+
+            var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = null;
+            return await SaveFile(context.Request.Body, directory, destination, token);
+        }
+        catch (PathTooLongException)
+        {
+            return Results.BadRequest("file path is too long");
+        }
+    }
+
+    private static async Task<IResult> SaveFile(Stream input, string directory, string destination, CancellationToken token)
+    {
+        string temporary = Path.Combine(directory, UPLOAD_PREFIX + Guid.NewGuid().ToString("N"));
+        FileStream output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+        try
+        {
+            await using (output)
+            {
+                await input.CopyToAsync(output, 65536, token);
+            }
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(temporary, destination, overwrite: false);
+            }
+            catch (IOException) when (Path.Exists(destination))
+            {
+                return Results.Conflict("file already exists");
+            }
+            return Results.StatusCode(StatusCodes.Status201Created);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
     }
 }
