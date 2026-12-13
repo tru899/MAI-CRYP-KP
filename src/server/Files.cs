@@ -19,6 +19,8 @@ public static class Files
         string data_directory = Path.GetFullPath(app.Configuration["DataDirectory"] ?? "data", app.Environment.ContentRootPath);
         app.MapGet("/files", (HttpContext context, CancellationToken token) => ListFiles(database, data_directory, context, token));
         app.MapPost("/files", (HttpContext context, CancellationToken token) => UploadFile(database, data_directory, context, token));
+        app.MapGet("/files/download", (HttpContext context, CancellationToken token) => WithUserFile(database, data_directory, context, token, DownloadFile));
+        app.MapDelete("/files", (HttpContext context, CancellationToken token) => WithUserFile(database, data_directory, context, token, DeleteFile));
     }
 
     private static async Task<IResult> ListFiles(NpgsqlDataSource database, string data_directory, HttpContext context, CancellationToken token)
@@ -67,6 +69,17 @@ public static class Files
         return !name.Contains('\\') && name.IndexOfAny(Path.GetInvalidFileNameChars()) == -1;
     }
 
+    private static IResult? GetPathParts(HttpRequest request, out string[] parts)
+    {
+        parts = [];
+        var paths = request.Query["path"];
+        if (paths.Count != 1 || paths[0] is not string path || !path.StartsWith('/'))
+            return Results.BadRequest("expected an absolute file path");
+        parts = path[1..].Split('/');
+        if (!parts.All(IsValidName)) return Results.BadRequest("invalid file path");
+        return null;
+    }
+
     private static bool EnsureDirectory(string path)
     {
         try
@@ -89,11 +102,8 @@ public static class Files
             return Results.Unauthorized();
         }
 
-        var paths = context.Request.Query["path"];
-        if (paths.Count != 1 || paths[0] is not string path || !path.StartsWith('/'))
-            return Results.BadRequest("expected an absolute file path");
-        string[] parts = path[1..].Split('/');
-        if (!parts.All(IsValidName)) return Results.BadRequest("invalid file path");
+        IResult? error = GetPathParts(context.Request, out string[] parts);
+        if (error != null) return error;
 
         try
         {
@@ -142,6 +152,59 @@ public static class Files
         finally
         {
             File.Delete(temporary);
+        }
+    }
+
+    private static IResult DownloadFile(FileInfo file)
+    {
+        FileStream input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, useAsync: true);
+        return Results.File(input, "application/octet-stream", file.Name);
+    }
+
+    private static IResult DeleteFile(FileInfo file)
+    {
+        file.Delete();
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> WithUserFile(NpgsqlDataSource database, string data_directory, HttpContext context, CancellationToken token, Func<FileInfo, IResult> action)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        long? user_id = await Sessions.GetUserId(database, context.Request, token);
+        if (user_id == null)
+        {
+            context.Response.Headers.WWWAuthenticate = "Bearer";
+            return Results.Unauthorized();
+        }
+
+        IResult? error = GetPathParts(context.Request, out string[] parts);
+        if (error != null) return error;
+
+        try
+        {
+            string source = UserDirectory(data_directory, user_id.Value);
+            foreach (string part in parts)
+            {
+                DirectoryInfo directory = new DirectoryInfo(source);
+                if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return Results.NotFound();
+                source = Path.Combine(source, part);
+            }
+
+            FileInfo file = new FileInfo(source);
+            if (!file.Exists || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return Results.NotFound();
+            return action(file);
+        }
+        catch (FileNotFoundException)
+        {
+            return Results.NotFound();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return Results.NotFound();
+        }
+        catch (PathTooLongException)
+        {
+            return Results.BadRequest("file path is too long");
         }
     }
 }

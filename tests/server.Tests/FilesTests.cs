@@ -38,6 +38,210 @@ public class FilesTests
         return response.StatusCode;
     }
 
+    private static async Task<byte[]> Download(HttpClient client, string path, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        using HttpResponseMessage response = await client.GetAsync("/files/download?path=" + Uri.EscapeDataString(path));
+        Assert.Equal(expected, response.StatusCode);
+        if (expected == HttpStatusCode.OK)
+        {
+            Assert.Equal("application/octet-stream", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(Path.GetFileName(path), response.Content.Headers.ContentDisposition?.FileNameStar);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+        }
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    private static async Task<HttpStatusCode> Delete(HttpClient client, string path)
+    {
+        using HttpResponseMessage response = await client.DeleteAsync("/files?path=" + Uri.EscapeDataString(path));
+        return response.StatusCode;
+    }
+
+    [PostgresFact]
+    public async Task Delete_RemovesOnlyTheTokenOwnersFile()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient alice = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                using HttpClient bob = new HttpClient { BaseAddress = alice.BaseAddress };
+                await SignIn(alice, "alice");
+                await SignIn(bob, "bob");
+
+                const string path = "/docs/отчёт 1.bin";
+                byte[] first = [0, 1, 255], second = [2, 0];
+                Assert.Equal(HttpStatusCode.Created, await Upload(alice, path, first));
+                Assert.Equal(HttpStatusCode.NotFound, await Delete(bob, path));
+                Assert.Equal(first, await Download(alice, path));
+
+                Assert.Equal(HttpStatusCode.Created, await Upload(bob, path, second));
+                Assert.Equal(HttpStatusCode.Created, await Upload(alice, "/docs/empty.bin", []));
+                Assert.Equal(HttpStatusCode.NoContent, await Delete(alice, path));
+                Assert.Equal(HttpStatusCode.NotFound, await Delete(alice, path));
+                await Download(alice, path, HttpStatusCode.NotFound);
+                Assert.Equal(new Dictionary<string, long> { ["/docs/empty.bin"] = 0 }, await GetFiles(alice));
+                Assert.Equal(new Dictionary<string, long> { [path] = second.Length }, await GetFiles(bob));
+                Assert.Equal(second, await Download(bob, path));
+
+                Assert.Equal(HttpStatusCode.NoContent, await Delete(alice, "/docs/empty.bin"));
+                Assert.Empty(await GetFiles(alice));
+                Assert.Equal(HttpStatusCode.Created, await Upload(alice, path, second));
+                Assert.Equal(second, await Download(alice, path));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
+    [PostgresFact]
+    public async Task Delete_RequiresTokenAndValidFilePath()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                const string path = "/docs/report.bin";
+                Assert.Equal(HttpStatusCode.Unauthorized, await Delete(client, path));
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new string('0', 64));
+                Assert.Equal(HttpStatusCode.Unauthorized, await Delete(client, path));
+                client.DefaultRequestHeaders.Authorization = null;
+                long id = await SignIn(client, "alice");
+                byte[] bytes = [7];
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, path, bytes));
+
+                using HttpResponseMessage missing = await client.DeleteAsync("/files");
+                Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+                using HttpResponseMessage duplicate = await client.DeleteAsync("/files?path=/docs/report.bin&path=/other");
+                Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+                foreach (string invalid in new[] { "/", "relative", "/docs/../docs/report.bin", "/docs//report.bin" })
+                {
+                    Assert.Equal(HttpStatusCode.BadRequest, await Delete(client, invalid));
+                }
+                Assert.Equal(HttpStatusCode.NotFound, await Delete(client, "/docs"));
+                if (!OperatingSystem.IsWindows())
+                {
+                    string directory = Path.Combine(data.FullName, id.ToString(CultureInfo.InvariantCulture));
+                    Directory.CreateSymbolicLink(Path.Combine(directory, "link"), Path.Combine(directory, "docs"));
+                    File.CreateSymbolicLink(Path.Combine(directory, "link.bin"), Path.Combine(directory, "docs", "report.bin"));
+                    Assert.Equal(HttpStatusCode.NotFound, await Delete(client, "/link/report.bin"));
+                    Assert.Equal(HttpStatusCode.NotFound, await Delete(client, "/link.bin"));
+                }
+                Assert.Equal(bytes, await Download(client, path));
+
+                await using NpgsqlCommand expire = database.CreateCommand("UPDATE sessions SET expires_at = CURRENT_TIMESTAMP WHERE user_id = $1");
+                expire.Parameters.AddWithValue(id);
+                await expire.ExecuteNonQueryAsync();
+                Assert.Equal(HttpStatusCode.Unauthorized, await Delete(client, path));
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await ServerTest.Login(client, "alice"));
+                Assert.Equal(bytes, await Download(client, path));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
+    [PostgresFact]
+    public async Task Download_ReturnsOnlyTheTokenOwnersBytes()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient alice = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                using HttpClient bob = new HttpClient { BaseAddress = alice.BaseAddress };
+                long alice_id = await SignIn(alice, "alice");
+                long bob_id = await SignIn(bob, "bob");
+
+                const string path = "/docs/отчёт 1.bin";
+                byte[] first = new byte[160003];
+                new Random(1).NextBytes(first);
+                byte[] second = [0, 255, 1, 0];
+                Assert.Equal(HttpStatusCode.Created, await Upload(alice, path, first));
+                Assert.Empty(await Download(bob, path, HttpStatusCode.NotFound));
+                Assert.False(Directory.Exists(Path.Combine(data.FullName, bob_id.ToString(CultureInfo.InvariantCulture))));
+
+                Assert.Equal(HttpStatusCode.Created, await Upload(bob, path, second));
+                Assert.Equal(first, await Download(alice, path));
+                Assert.Equal(second, await Download(bob, path));
+                Assert.Equal(HttpStatusCode.Created, await Upload(bob, "/docs/empty.bin", []));
+                Assert.Empty(await Download(bob, "/docs/empty.bin"));
+                Assert.Empty(await Download(alice, "/docs/empty.bin", HttpStatusCode.NotFound));
+
+                await using NpgsqlCommand expire = database.CreateCommand("UPDATE sessions SET expires_at = CURRENT_TIMESTAMP WHERE user_id = $1");
+                expire.Parameters.AddWithValue(alice_id);
+                await expire.ExecuteNonQueryAsync();
+                await Download(alice, path, HttpStatusCode.Unauthorized);
+                Assert.Equal(second, await Download(bob, path));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
+    [PostgresFact]
+    public async Task Download_RequiresTokenAndValidFilePath()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                const string path = "/docs/report.bin";
+                await Download(client, path, HttpStatusCode.Unauthorized);
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new string('0', 64));
+                await Download(client, path, HttpStatusCode.Unauthorized);
+                client.DefaultRequestHeaders.Authorization = null;
+                long id = await SignIn(client, "alice");
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, path, [1]));
+
+                using HttpResponseMessage missing = await client.GetAsync("/files/download");
+                Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+                using HttpResponseMessage duplicate = await client.GetAsync("/files/download?path=/docs/report.bin&path=/other");
+                Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+                foreach (string invalid in new[] { "", "/", "relative", "/docs/", "/docs//a", "/../other", "/docs/./report.bin", "/docs\\report.bin" })
+                {
+                    await Download(client, invalid, HttpStatusCode.BadRequest);
+                }
+                await Download(client, "/docs", HttpStatusCode.NotFound);
+                await Download(client, path + "/nested", HttpStatusCode.NotFound);
+                await Download(client, "/docs/missing.bin", HttpStatusCode.NotFound);
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    string directory = Path.Combine(data.FullName, id.ToString(CultureInfo.InvariantCulture));
+                    Directory.CreateSymbolicLink(Path.Combine(directory, "link"), Path.Combine(directory, "docs"));
+                    File.CreateSymbolicLink(Path.Combine(directory, "link.bin"), Path.Combine(directory, "docs", "report.bin"));
+                    await Download(client, "/link/report.bin", HttpStatusCode.NotFound);
+                    await Download(client, "/link.bin", HttpStatusCode.NotFound);
+                }
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
     [PostgresFact]
     public async Task Upload_StoresEachUsersBytesAndRejectsDuplicates()
     {
@@ -135,6 +339,12 @@ public class FilesTests
                 {
                     await WaitForFileCount(directory, 1);
                     Assert.Empty(await GetFiles(client));
+                    await Download(client, "/partial.bin", HttpStatusCode.NotFound);
+                    string temporary = Path.GetFileName(Directory.GetFiles(directory).Single());
+                    await Download(client, "/" + temporary, HttpStatusCode.BadRequest);
+                    Assert.Equal(HttpStatusCode.NotFound, await Delete(client, "/partial.bin"));
+                    Assert.Equal(HttpStatusCode.BadRequest, await Delete(client, "/" + temporary));
+                    Assert.True(File.Exists(Path.Combine(directory, temporary)));
                 }
                 finally
                 {
