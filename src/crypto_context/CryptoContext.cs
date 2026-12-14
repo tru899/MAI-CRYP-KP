@@ -125,10 +125,20 @@ public class SymmetricCipher
         return res;
     }
 
-    byte[] RemovePadding(byte[] data, int blockSize)
+    byte[] RemovePadding(byte[] data, int blockSize, int? zero_padding_length = null)
     {
         if (pad_mode == PaddingMode.ZEROS)
         {
+            if (zero_padding_length is int length)
+            {
+                if (length < 0 || length >= blockSize || length > data.Length) throw new ArgumentException("invalid padding length");
+                for (int i = data.Length - length; i < data.Length; i++)
+                {
+                    if (data[i] != 0) throw new ArgumentException("invalid padding");
+                }
+                return data[..(data.Length - length)];
+            }
+
             int last = data.Length;
             while (last > 0 && data[last - 1] == 0 && data.Length - last < blockSize - 1)
             {
@@ -389,7 +399,7 @@ public class SymmetricCipher
         return DecryptChunk(data, true);
     }
 
-    private byte[] DecryptChunk(byte[] data, bool is_last)
+    private byte[] DecryptChunk(byte[] data, bool is_last, int? zero_padding_length = null)
     {
         int block_size = cipher_text.BlockSize;
 
@@ -406,17 +416,17 @@ public class SymmetricCipher
         if (encrypt_mode == EncryptionMode.ECB)
         {
             byte[] res = DecryptECB(data);
-            return is_last ? RemovePadding(res, block_size) : res;
+            return is_last ? RemovePadding(res, block_size, zero_padding_length) : res;
         }
         else if (encrypt_mode == EncryptionMode.CBC)
         {
             byte[] res = DecryptCBC(data);
-            return is_last ? RemovePadding(res, block_size) : res;
+            return is_last ? RemovePadding(res, block_size, zero_padding_length) : res;
         }
         else if (encrypt_mode == EncryptionMode.PCBC)
         {
             byte[] res = DecryptPCBC(data);
-            return is_last ? RemovePadding(res, block_size) : res;
+            return is_last ? RemovePadding(res, block_size, zero_padding_length) : res;
         }
         else if (encrypt_mode == EncryptionMode.CFB)
         {
@@ -566,7 +576,7 @@ public class SymmetricCipher
         if (!File.Exists(input_path)) throw new FileNotFoundException("input file not found", input_path);
         if (Path.GetFullPath(input_path) == Path.GetFullPath(output_path)) throw new ArgumentException("output file must differ from input file");
     }
-    private static async Task<byte[]> ReadChunk(FileStream input, int size)
+    private static async Task<byte[]> ReadChunk(Stream input, int size)
     {
         byte[] buffer = new byte[size];
         int read = await input.ReadAtLeastAsync(buffer, size, throwOnEndOfStream: false);
@@ -576,11 +586,15 @@ public class SymmetricCipher
     public async Task EncryptAsync(string input_path, string output_path)
     {
         CheckPaths(input_path, output_path);
-        ResetState();
-        int chunk_size = cipher_text.BlockSize * CHUNK_BLOCKS;
-
         using FileStream input = File.OpenRead(input_path);
         using FileStream output = File.Create(output_path);
+        await EncryptAsync(input, output);
+    }
+
+    public async Task EncryptAsync(Stream input, Stream output)
+    {
+        ResetState();
+        int chunk_size = cipher_text.BlockSize * CHUNK_BLOCKS;
 
         byte[] current = await ReadChunk(input, chunk_size);
         while (true)
@@ -599,11 +613,15 @@ public class SymmetricCipher
     public async Task DecryptAsync(string input_path, string output_path)
     {
         CheckPaths(input_path, output_path);
-        ResetState();
-        int chunk_size = cipher_text.BlockSize * CHUNK_BLOCKS;
-
         using FileStream input = File.OpenRead(input_path);
         using FileStream output = File.Create(output_path);
+        await DecryptAsync(input, output);
+    }
+
+    public async Task DecryptAsync(Stream input, Stream output, int? zero_padding_length = null)
+    {
+        ResetState();
+        int chunk_size = cipher_text.BlockSize * CHUNK_BLOCKS;
 
         byte[] current = await ReadChunk(input, chunk_size);
         while (true)
@@ -611,8 +629,8 @@ public class SymmetricCipher
             byte[] next = await ReadChunk(input, chunk_size);
             bool is_last = next.Length == 0;
 
-            byte[] encrypted = DecryptChunk(current, is_last);
-            await output.WriteAsync(encrypted);
+            byte[] decrypted = DecryptChunk(current, is_last, zero_padding_length);
+            await output.WriteAsync(decrypted);
 
             if (is_last) { break; }
             current = next;
