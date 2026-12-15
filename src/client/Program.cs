@@ -33,6 +33,7 @@ while (true)
     Console.WriteLine("3. Список файлов");
     Console.WriteLine("4. Загрузить файл");
     Console.WriteLine("5. Скачать файл");
+    Console.WriteLine("6. Удалить файл");
     Console.WriteLine("0. Выход");
     Console.Write("> ");
 
@@ -83,6 +84,10 @@ while (true)
         else if (command == "5")
         {
             await DownloadFile(api);
+        }
+        else if (command == "6")
+        {
+            await DeleteFile(api);
         }
         else
         {
@@ -320,6 +325,44 @@ static async Task DownloadFile(ApiClient api)
     if (password == null) return;
     await FileEncryption.Decrypt(encrypted, header, output_path, password);
     Console.WriteLine($"Файл сохранён — {output_path}  {header.OriginalLength} байт");
+}
+
+static async Task DeleteFile(ApiClient api)
+{
+    if (!api.IsSignedIn)
+    {
+        Console.WriteLine("Войди через пункт 2, чтобы удалить файл");
+        return;
+    }
+
+    Console.Write("Путь к файлу на сервере > ");
+    string? server_path = Console.ReadLine();
+    if (server_path == null) return;
+    if (!server_path.StartsWith('/') || server_path.EndsWith('/'))
+    {
+        Console.WriteLine("Путь на сервере должен начинаться с / и заканчиваться именем файла");
+        return;
+    }
+
+    Console.Write($"Чтобы удалить {server_path}, введи «да» > ");
+    string? answer = Console.ReadLine();
+    if (!string.Equals(answer?.Trim(), "да", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine("Удаление отменено");
+        return;
+    }
+
+    HttpStatusCode status = await api.DeleteFile(server_path);
+    if (status == HttpStatusCode.NoContent)
+        Console.WriteLine($"Файл удалён — {server_path}");
+    else if (status == HttpStatusCode.Unauthorized)
+        Console.WriteLine("Сессия истекла. Войди через пункт 2 и повтори удаление.");
+    else if (status == HttpStatusCode.NotFound)
+        Console.WriteLine("Файл на сервере не найден");
+    else if (status == HttpStatusCode.BadRequest)
+        Console.WriteLine("Сервер отклонил путь файла");
+    else
+        Console.WriteLine($"Ошибка удаления. Сервер вернул HTTP {(int)status}.");
 }
 
 static FileStream CreateTemporaryEncryptedFile()

@@ -98,4 +98,16 @@ internal class ApiClient
         if (response.StatusCode == HttpStatusCode.OK) await response.Content.CopyToAsync(encrypted);
         return response.StatusCode;
     }
+
+    public async Task<HttpStatusCode> DeleteFile(string path)
+    {
+        if (session_token == null) return HttpStatusCode.Unauthorized;
+
+        using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Delete, "files?path=" + Uri.EscapeDataString(path));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session_token);
+        using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using HttpResponseMessage response = await http.SendAsync(request, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) session_token = null;
+        return response.StatusCode;
+    }
 }
