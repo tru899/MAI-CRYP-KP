@@ -306,6 +306,8 @@ static async Task DownloadFile(ApiClient api)
         throw new InvalidDataException("Скачанный файл не содержит корректный заголовок KP23", ex);
     }
 
+    if (header.Version == FileEnvelope.LEGACY_VERSION)
+        Console.WriteLine("KP23 v2. Проверка целостности шифротекста недоступна.");
     Console.WriteLine($"Алгоритм {header.Algorithm}, режим {header.Mode}");
     Console.Write("Пароль файла > ");
     string? password = ReadPassword();

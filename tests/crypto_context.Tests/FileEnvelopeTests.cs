@@ -11,12 +11,13 @@ public class FileEnvelopeTests
     private static FileHeader CreateHeader(CipherAlgorithm algorithm = CipherAlgorithm.RC5,
         byte word_size = 32, byte rounds = 12, byte key_length = 16, EncryptionMode mode = EncryptionMode.RD,
         PaddingMode padding = PaddingMode.ZEROS, long delta = 0x01020305, long length = 0x0102030405060708,
-        int salt_size = 16, int check_size = 32, int? iv_size = null)
+        int salt_size = 16, int check_size = 32, int? iv_size = null, byte version = FileEnvelope.LEGACY_VERSION)
     {
         int block_size = algorithm == CipherAlgorithm.MAGENTA ? 16 : word_size / 4;
         int iv_length = iv_size ?? (mode == EncryptionMode.ECB ? 0 : block_size);
         return new FileHeader
         {
+            Version = version,
             Algorithm = algorithm,
             WordSize = word_size,
             Rounds = rounds,
@@ -34,6 +35,7 @@ public class FileEnvelopeTests
 
     private static void CheckFields(FileHeader expected, FileHeader actual)
     {
+        Assert.Equal(expected.Version, actual.Version);
         Assert.Equal(expected.Algorithm, actual.Algorithm);
         Assert.Equal(expected.WordSize, actual.WordSize);
         Assert.Equal(expected.Rounds, actual.Rounds);
@@ -57,6 +59,21 @@ public class FileEnvelopeTests
         Assert.Equal(RD_HEADER, Convert.ToHexString(output.ToArray()));
         output.WriteByte(0xFF);
         Assert.Equal(89, output.Length);
+    }
+
+    [Fact]
+    public void V3Header_OmitsLegacyPasswordCheck()
+    {
+        FileHeader header = CreateHeader(check_size: 0, version: FileEnvelope.AUTHENTICATED_VERSION);
+        string expected = RD_HEADER[..8] + "03" + RD_HEADER[10..64] + RD_HEADER[128..];
+        using MemoryStream output = new MemoryStream();
+        FileEnvelope.WriteHeader(output, header);
+        Assert.Equal(expected, Convert.ToHexString(output.ToArray()));
+
+        output.WriteByte(0xCA);
+        output.Position = 0;
+        CheckFields(header, FileEnvelope.ReadHeader(output));
+        Assert.Equal(0xCA, output.ReadByte());
     }
 
     private class ShortReads : MemoryStream

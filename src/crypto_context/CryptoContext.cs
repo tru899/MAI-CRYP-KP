@@ -576,10 +576,10 @@ public class SymmetricCipher
         if (!File.Exists(input_path)) throw new FileNotFoundException("input file not found", input_path);
         if (Path.GetFullPath(input_path) == Path.GetFullPath(output_path)) throw new ArgumentException("output file must differ from input file");
     }
-    private static async Task<byte[]> ReadChunk(Stream input, int size)
+    private static async Task<byte[]> ReadChunk(Stream input, int size, bool exact = false)
     {
         byte[] buffer = new byte[size];
-        int read = await input.ReadAtLeastAsync(buffer, size, throwOnEndOfStream: false);
+        int read = await input.ReadAtLeastAsync(buffer, size, throwOnEndOfStream: exact);
         return buffer[..read];
     }
 
@@ -618,15 +618,27 @@ public class SymmetricCipher
         await DecryptAsync(input, output);
     }
 
-    public async Task DecryptAsync(Stream input, Stream output, int? zero_padding_length = null)
+    public async Task DecryptAsync(Stream input, Stream output, int? zero_padding_length = null, long? ciphertext_length = null)
     {
         ResetState();
         int chunk_size = cipher_text.BlockSize * CHUNK_BLOCKS;
 
-        byte[] current = await ReadChunk(input, chunk_size);
+        if (ciphertext_length < 0) throw new ArgumentOutOfRangeException(nameof(ciphertext_length));
+
+        async Task<byte[]> ReadCiphertextChunk()
+        {
+            if (ciphertext_length is not long remaining) return await ReadChunk(input, chunk_size);
+            int size = (int)Math.Min(chunk_size, remaining);
+            if (size == 0) return [];
+            byte[] chunk = await ReadChunk(input, size, exact: true);
+            ciphertext_length -= chunk.Length;
+            return chunk;
+        }
+
+        byte[] current = await ReadCiphertextChunk();
         while (true)
         {
-            byte[] next = await ReadChunk(input, chunk_size);
+            byte[] next = await ReadCiphertextChunk();
             bool is_last = next.Length == 0;
 
             byte[] decrypted = DecryptChunk(current, is_last, zero_padding_length);
