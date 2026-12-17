@@ -20,6 +20,9 @@ internal static class FileEncryption
 
     public static async Task Encrypt(Stream input, Stream output, CipherAlgorithm algorithm, EncryptionMode mode, PaddingMode padding, string password)
     {
+        if (!input.CanSeek) throw new InvalidDataException("Выбери обычный файл для загрузки");
+        long original_length = input.Length;
+
         byte word_size = algorithm == CipherAlgorithm.RC5 ? (byte)32 : (byte)0;
         byte rounds = algorithm == CipherAlgorithm.RC5 ? (byte)12 : (byte)0;
         ISymmetricCipher cipher = CipherFactory.Create(algorithm, word_size, rounds);
@@ -31,7 +34,6 @@ internal static class FileEncryption
 
         try
         {
-            long original_length = input.Length;
             FileHeader header = new FileHeader
             {
                 Algorithm = algorithm,

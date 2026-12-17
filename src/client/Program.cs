@@ -125,7 +125,7 @@ while (true)
 
 static string? ReadPassword()
 {
-    if (Console.IsInputRedirected) return Console.ReadLine();
+    if (Console.IsInputRedirected) return ClientInput.CheckPassword(Console.ReadLine());
 
     StringBuilder password = new StringBuilder();
     while (true)
@@ -134,12 +134,12 @@ static string? ReadPassword()
         if (key.Key == ConsoleKey.Enter)
         {
             Console.WriteLine();
-            return password.ToString();
+            return ClientInput.CheckPassword(password.ToString());
         }
 
         if (key.Key == ConsoleKey.Backspace)
         {
-            if (password.Length > 0) password.Length--;
+            ClientInput.RemoveLastCharacter(password);
         }
         else if (!char.IsControl(key.KeyChar))
         {
@@ -180,22 +180,14 @@ static async Task UploadFile(ApiClient api)
     Console.Write("Локальный путь к файлу > ");
     string? input_path = Console.ReadLine();
     if (input_path == null) return;
-    if (!File.Exists(input_path))
-    {
-        Console.WriteLine("Локальный файл не найден");
-        return;
-    }
+    using FileStream input = ClientInput.OpenInputFile(input_path);
 
     string default_path = "/" + Path.GetFileName(input_path) + ".kp23";
     Console.Write($"Путь на сервере [{default_path}] > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
     if (string.IsNullOrWhiteSpace(server_path)) server_path = default_path;
-    if (!server_path.StartsWith('/') || server_path.EndsWith('/'))
-    {
-        Console.WriteLine("Путь на сервере должен начинаться с / и заканчиваться именем файла");
-        return;
-    }
+    api.CheckServerPath(server_path);
 
     CipherAlgorithm? algorithm = ReadChoice<CipherAlgorithm>("Алгоритм");
     if (algorithm == null) return;
@@ -232,7 +224,6 @@ static async Task UploadFile(ApiClient api)
         return;
     }
 
-    using FileStream input = File.OpenRead(input_path);
     using FileStream encrypted = CreateTemporaryEncryptedFile();
 
     Console.WriteLine("Шифрую файл");
@@ -265,11 +256,7 @@ static async Task DownloadFile(ApiClient api)
     Console.Write("Путь к файлу на сервере > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
-    if (!server_path.StartsWith('/') || server_path.EndsWith('/'))
-    {
-        Console.WriteLine("Путь на сервере должен начинаться с / и заканчиваться именем файла");
-        return;
-    }
+    api.CheckServerPath(server_path);
 
     Console.Write("Куда сохранить файл > ");
     string? output_path = Console.ReadLine();
@@ -338,11 +325,7 @@ static async Task DeleteFile(ApiClient api)
     Console.Write("Путь к файлу на сервере > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
-    if (!server_path.StartsWith('/') || server_path.EndsWith('/'))
-    {
-        Console.WriteLine("Путь на сервере должен начинаться с / и заканчиваться именем файла");
-        return;
-    }
+    api.CheckServerPath(server_path);
 
     Console.Write($"Чтобы удалить {server_path}, введи «да» > ");
     string? answer = Console.ReadLine();

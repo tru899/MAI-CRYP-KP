@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 
 namespace client;
 
@@ -71,6 +72,28 @@ internal class ApiClient
             throw new InvalidDataException("Сервер вернул некорректный список файлов");
 
         return files;
+    }
+
+    public void CheckServerPath(string path)
+    {
+        const int MAX_REQUEST_LINE = 8192;
+        if (path.Length > MAX_REQUEST_LINE)
+            throw new InvalidDataException("Путь на сервере слишком длинный");
+        if (!path.StartsWith('/') || path.EndsWith('/') || path.Contains('\\') || path.Contains('\0'))
+            throw new InvalidDataException("Укажи абсолютный путь на сервере с именем файла");
+
+        foreach (string part in path[1..].Split('/'))
+        {
+            if (part.Length == 0 || part is "." or "..")
+                throw new InvalidDataException("Укажи путь без пустых частей, . и ..");
+            if (part.EnumerateRunes().Count() > 255)
+                throw new InvalidDataException("Название файла или папки слишком длинное");
+        }
+
+        int request_length = "GET files/download?path= HTTP/1.1\r\n".Length
+            + http.BaseAddress!.AbsolutePath.Length + Uri.EscapeDataString(path).Length;
+        if (request_length > MAX_REQUEST_LINE)
+            throw new InvalidDataException("Путь на сервере слишком длинный");
     }
 
     public async Task<HttpStatusCode> UploadFile(string path, Stream encrypted)

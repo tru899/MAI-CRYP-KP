@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="client.Tests" />
     <Compile Include="../crypto_context/*.cs" Link="crypto_context/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
