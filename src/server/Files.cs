@@ -8,6 +8,8 @@ public static class Files
 {
     private const string UPLOAD_PREFIX = ".kursach-upload-";
 
+    private static readonly Lock upload_lock = new Lock();
+
     private class FileEntry
     {
         public required string Path { get; init; }
@@ -109,18 +111,22 @@ public static class Files
         {
             string directory = UserDirectory(data_directory, user_id.Value);
             if (!EnsureDirectory(directory)) return Results.Conflict("directory is unavailable");
-            for (int i = 0; i < parts.Length - 1; i++)
+            lock (upload_lock)
             {
-                directory = Path.Combine(directory, parts[i]);
-                if (!EnsureDirectory(directory)) return Results.Conflict("directory is unavailable");
+                string path = directory;
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    path = Path.Combine(path, parts[i]);
+                    if (!Path.Exists(path)) break;
+                    if (i == parts.Length - 1 || !Directory.Exists(path)
+                        || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                        return Results.Conflict("path already exists");
+                }
             }
-
-            string destination = Path.Combine(directory, parts[^1]);
-            if (Path.Exists(destination)) return Results.Conflict("file already exists");
 
             var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
             if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = null;
-            return await SaveFile(context.Request.Body, directory, destination, token);
+            return await SaveFile(context.Request.Body, directory, parts, token);
         }
         catch (PathTooLongException)
         {
@@ -128,7 +134,7 @@ public static class Files
         }
     }
 
-    private static async Task<IResult> SaveFile(Stream input, string directory, string destination, CancellationToken token)
+    private static async Task<IResult> SaveFile(Stream input, string directory, string[] parts, CancellationToken token)
     {
         string temporary = Path.Combine(directory, UPLOAD_PREFIX + Guid.NewGuid().ToString("N"));
         FileStream output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true);
@@ -138,6 +144,32 @@ public static class Files
             {
                 await input.CopyToAsync(output, 65536, token);
             }
+            lock (upload_lock)
+            {
+                return FinishUpload(temporary, directory, parts, token);
+            }
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private static IResult FinishUpload(string temporary, string directory, string[] parts, CancellationToken token)
+    {
+        List<string> created = [];
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                directory = Path.Combine(directory, parts[i]);
+                bool existed = Directory.Exists(directory);
+                if (!EnsureDirectory(directory)) return Results.Conflict("directory is unavailable");
+                if (!existed) created.Add(directory);
+            }
+
+            string destination = Path.Combine(directory, parts[^1]);
             token.ThrowIfCancellationRequested();
             try
             {
@@ -147,11 +179,20 @@ public static class Files
             {
                 return Results.Conflict("file already exists");
             }
+            created.Clear();
             return Results.StatusCode(StatusCodes.Status201Created);
         }
         finally
         {
-            File.Delete(temporary);
+            for (int i = created.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    Directory.Delete(created[i], recursive: false);
+                }
+                catch (IOException) { break; }
+                catch (UnauthorizedAccessException) { break; }
+            }
         }
     }
 

@@ -50,6 +50,31 @@ public class ClientInputTests
         else Assert.Throws<InvalidDataException>(() => api.CheckServerPath(path));
     }
 
+    [Theory]
+    [InlineData("/отчёты/моё фото 🎓.bin", "/отчёты/моё фото 🎓.bin")]
+    [InlineData("/notes?1.txt", "/notes?1.txt")]
+    [InlineData("/notes\t1.txt", @"/notes\u00091.txt")]
+    [InlineData(@"/notes\u00091.txt", @"/notes\\u00091.txt")]
+    [InlineData("/a\r\n\u001b\u007f\u0085", @"/a\u000D\u000A\u001B\u007F\u0085")]
+    [InlineData("/a\u2028\u2029\u202e", @"/a\u2028\u2029\u202E")]
+    public void ServerPath_DisplayIsReversible(string path, string expected)
+    {
+        string shown = ClientInput.EscapePath(path);
+        Assert.Equal(expected, shown);
+        Assert.DoesNotContain(shown, char.IsControl);
+        Assert.Equal(path, ClientInput.ParsePath(shown));
+    }
+
+    [Theory]
+    [InlineData(@"/a\")]
+    [InlineData(@"/a\u00")]
+    [InlineData(@"/a\u000G")]
+    [InlineData(@"/a\u002F")]
+    public void ServerPath_RejectsInvalidEscapes(string path)
+    {
+        Assert.Throws<InvalidDataException>(() => ClientInput.ParsePath(path));
+    }
+
     [Fact]
     public void ServerPath_ChecksEncodedLength()
     {

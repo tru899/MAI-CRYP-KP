@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace client;
@@ -30,6 +31,46 @@ internal static class ClientInput
         {
             throw new InvalidDataException("Пароль содержит незавершённый символ. Введи его заново.");
         }
+    }
+
+    private static bool NeedsEscape(char c) =>
+        char.IsControl(c) || char.GetUnicodeCategory(c) is UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
+
+    public static string EscapePath(string path)
+    {
+        StringBuilder result = new StringBuilder();
+        foreach (char c in path)
+        {
+            if (c == '\\') result.Append(@"\\");
+            else if (NeedsEscape(c)) result.Append($"\\u{(int)c:X4}");
+            else result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    public static string ParsePath(string path)
+    {
+        if (!path.Contains('\\')) return path;
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < path.Length; i++)
+        {
+            if (path[i] != '\\') result.Append(path[i]);
+            else if (i + 1 < path.Length && path[i + 1] == '\\')
+            {
+                result.Append('\\');
+                i++;
+            }
+            else if (i + 5 < path.Length && path[i + 1] == 'u'
+                && ushort.TryParse(path.AsSpan(i + 2, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort code)
+                && NeedsEscape((char)code))
+            {
+                result.Append((char)code);
+                i += 5;
+            }
+            else throw new InvalidDataException("Скопируй путь целиком из списка файлов");
+        }
+        return result.ToString();
     }
 
     public static FileStream OpenInputFile(string path)

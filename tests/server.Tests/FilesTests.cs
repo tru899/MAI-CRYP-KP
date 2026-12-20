@@ -293,6 +293,78 @@ public class FilesTests
         });
     }
 
+    [PostgresFact]
+    public async Task Upload_RejectedPathRemovesOnlyNewDirectories()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                long id = await SignIn(client, "alice");
+                string directory = Path.Combine(data.FullName, id.ToString(CultureInfo.InvariantCulture));
+                string existing = Path.Combine(directory, "existing");
+                Directory.CreateDirectory(existing);
+                byte[] original = [1, 2, 3];
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, "/original", original));
+
+                string part = "/" + new string('a', 210);
+                string nested = "/existing/free" + string.Concat(Enumerable.Repeat(part, 21)) + "/file";
+                Assert.Equal(HttpStatusCode.BadRequest, await Upload(client, nested, [4]));
+                Assert.True(Directory.Exists(existing));
+                Assert.Empty(Directory.GetFileSystemEntries(existing));
+                Assert.Equal(original, await Download(client, "/original"));
+                Assert.Equal(new Dictionary<string, long> { ["/original"] = 3 }, await GetFiles(client));
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, "/existing/free", [5]));
+                Assert.Equal(new byte[] { 5 }, await Download(client, "/existing/free"));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
+    [PostgresFact]
+    public async Task Upload_InterruptedNestedUploadKeepsParallelFile()
+    {
+        await ServerTest.WithDatabase(async database =>
+        {
+            DirectoryInfo data = Directory.CreateTempSubdirectory();
+            try
+            {
+                await using WebApplication app = await ServerTest.StartServer(database, data.FullName);
+                using HttpClient client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+                long id = await SignIn(client, "alice");
+                string directory = Path.Combine(data.FullName, id.ToString(CultureInfo.InvariantCulture));
+                using InterruptedBody body = new InterruptedBody();
+                Task<HttpResponseMessage> upload = client.PostAsync("/files?path=/docs/free/partial.bin", body);
+                try
+                {
+                    await WaitForFileCount(directory, 1);
+                    Assert.Equal(HttpStatusCode.Created, await Upload(client, "/docs/ready.bin", [7]));
+                }
+                finally
+                {
+                    body.Interrupt.TrySetResult();
+                }
+                await Assert.ThrowsAsync<HttpRequestException>(() => upload);
+                await WaitForFileCount(directory, 0);
+                Assert.Equal(new byte[] { 7 }, await Download(client, "/docs/ready.bin"));
+                Assert.Equal(HttpStatusCode.Created, await Upload(client, "/docs/free", [9]));
+                Assert.Equal(new byte[] { 9 }, await Download(client, "/docs/free"));
+                await app.StopAsync();
+            }
+            finally
+            {
+                data.Delete(true);
+            }
+        });
+    }
+
     private class InterruptedBody : HttpContent
     {
         public TaskCompletionSource Interrupt { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

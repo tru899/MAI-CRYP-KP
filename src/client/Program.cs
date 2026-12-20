@@ -101,6 +101,10 @@ while (true)
         else
             Console.WriteLine("Не удалось связаться с сервером. Проверь адрес и запуск сервера.");
     }
+    catch (TimeoutException ex)
+    {
+        Console.WriteLine(ex.Message);
+    }
     catch (TaskCanceledException)
     {
         Console.WriteLine("Сервер не ответил вовремя. Попробуй ещё раз.");
@@ -115,7 +119,7 @@ while (true)
     }
     catch (IOException ex)
     {
-        Console.WriteLine($"Ошибка работы с файлом — {ex.Message}");
+        Console.WriteLine($"Ошибка работы с файлом — {ClientInput.EscapePath(ex.Message)}");
     }
     catch (UnauthorizedAccessException)
     {
@@ -164,7 +168,7 @@ static void ShowFiles(FileEntry[]? files)
 
     foreach (FileEntry file in files)
     {
-        string path = string.Concat(file.Path.Select(c => char.IsControl(c) ? '?' : c));
+        string path = ClientInput.EscapePath(file.Path);
         Console.WriteLine($"{path}  {file.Size} байт");
     }
 }
@@ -183,10 +187,10 @@ static async Task UploadFile(ApiClient api)
     using FileStream input = ClientInput.OpenInputFile(input_path);
 
     string default_path = "/" + Path.GetFileName(input_path) + ".kp23";
-    Console.Write($"Путь на сервере [{default_path}] > ");
+    Console.Write($"Путь на сервере [{ClientInput.EscapePath(default_path)}] > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
-    if (string.IsNullOrWhiteSpace(server_path)) server_path = default_path;
+    server_path = string.IsNullOrWhiteSpace(server_path) ? default_path : ClientInput.ParsePath(server_path);
     api.CheckServerPath(server_path);
 
     CipherAlgorithm? algorithm = ReadChoice<CipherAlgorithm>("Алгоритм");
@@ -234,7 +238,7 @@ static async Task UploadFile(ApiClient api)
     Console.WriteLine("Отправляю зашифрованный файл");
     HttpStatusCode status = await api.UploadFile(server_path, encrypted);
     if (status == HttpStatusCode.Created)
-        Console.WriteLine($"Файл загружен — {server_path}  {size} байт");
+        Console.WriteLine($"Файл загружен — {ClientInput.EscapePath(server_path)}  {size} байт");
     else if (status == HttpStatusCode.Unauthorized)
         Console.WriteLine("Сессия истекла. Войди через пункт 2 и повтори загрузку.");
     else if (status == HttpStatusCode.BadRequest)
@@ -256,6 +260,7 @@ static async Task DownloadFile(ApiClient api)
     Console.Write("Путь к файлу на сервере > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
+    server_path = ClientInput.ParsePath(server_path);
     api.CheckServerPath(server_path);
 
     Console.Write("Куда сохранить файл > ");
@@ -313,7 +318,7 @@ static async Task DownloadFile(ApiClient api)
     string? password = ReadPassword();
     if (password == null) return;
     await FileEncryption.Decrypt(encrypted, header, output_path, password);
-    Console.WriteLine($"Файл сохранён — {output_path}  {header.OriginalLength} байт");
+    Console.WriteLine($"Файл сохранён — {ClientInput.EscapePath(output_path)}  {header.OriginalLength} байт");
 }
 
 static async Task DeleteFile(ApiClient api)
@@ -327,9 +332,10 @@ static async Task DeleteFile(ApiClient api)
     Console.Write("Путь к файлу на сервере > ");
     string? server_path = Console.ReadLine();
     if (server_path == null) return;
+    server_path = ClientInput.ParsePath(server_path);
     api.CheckServerPath(server_path);
 
-    Console.Write($"Чтобы удалить {server_path}, введи «да» > ");
+    Console.Write($"Чтобы удалить {ClientInput.EscapePath(server_path)}, введи «да» > ");
     string? answer = Console.ReadLine();
     if (!string.Equals(answer?.Trim(), "да", StringComparison.OrdinalIgnoreCase))
     {
@@ -339,7 +345,7 @@ static async Task DeleteFile(ApiClient api)
 
     HttpStatusCode status = await api.DeleteFile(server_path);
     if (status == HttpStatusCode.NoContent)
-        Console.WriteLine($"Файл удалён — {server_path}");
+        Console.WriteLine($"Файл удалён — {ClientInput.EscapePath(server_path)}");
     else if (status == HttpStatusCode.Unauthorized)
         Console.WriteLine("Сессия истекла. Войди через пункт 2 и повтори удаление.");
     else if (status == HttpStatusCode.NotFound)

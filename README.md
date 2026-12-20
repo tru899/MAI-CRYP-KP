@@ -43,6 +43,39 @@ dotnet run --project src/client/client.csproj
 dotnet run --project src/client/client.csproj -- http://127.0.0.1:5095
 ```
 
+## Тесты
+
+Выполнять команды из каталога `kursach`. Для тестов криптографии и клиента сервер и PostgreSQL не нужны:
+
+```bash
+dotnet test tests/crypto_context.Tests/crypto_context.Tests.csproj
+dotnet test tests/client.Tests/client.Tests.csproj
+```
+
+**Серверные тесты** сами запускают сервер, но им нужна отдельная PostgreSQL. Запусти временный контейнер на порту 55433, чтобы не использовать базу основного приложения:
+
+```bash
+docker run -d --rm --name kursach-test-pg -p 127.0.0.1:55433:5432 \
+  -e POSTGRES_DB=review -e POSTGRES_USER=review \
+  -e POSTGRES_PASSWORD=kurstest-local postgres:16
+
+docker exec kursach-test-pg pg_isready -h 127.0.0.1 -U review -d review
+```
+
+Когда проверка выдаст `accepting connections`, запусти тесты:
+
+```bash
+TEST_POSTGRES='Host=127.0.0.1;Port=55433;Database=review;Username=review;Password=kurstest-local' \
+DOTNET_USE_POLLING_FILE_WATCHER=1 \
+dotnet test tests/server.Tests/server.Tests.csproj --blame-hang --blame-hang-timeout 2m
+```
+
+Без `TEST_POSTGRES` серверные тесты пропускаются. После прогона останови временную БД:
+
+```bash
+docker stop kursach-test-pg
+```
+
 ## Пример демо
 
 Запусти PostgreSQL, сервер и клиент по инструкции выше. Демо использует файлы `demo/hello.txt` и `demo/fun.JPG`. Проверь их из каталога проекта в отдельном терминале:

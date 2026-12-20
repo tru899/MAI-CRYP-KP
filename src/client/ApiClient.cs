@@ -19,12 +19,14 @@ internal class ApiClient
     }
 
     private readonly HttpClient http;
+    private readonly TimeSpan download_timeout;
     private string? session_token;
     public bool IsSignedIn => session_token != null;
 
-    public ApiClient(HttpClient http)
+    public ApiClient(HttpClient http, TimeSpan? download_timeout = null)
     {
         this.http = http;
+        this.download_timeout = download_timeout ?? TimeSpan.FromSeconds(15);
     }
 
     public async Task<bool> Register(string login, string password)
@@ -116,10 +118,34 @@ internal class ApiClient
 
         using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, "files/download?path=" + Uri.EscapeDataString(path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session_token);
-        using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        using CancellationTokenSource headers_timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headers_timeout.Token);
+        headers_timeout.CancelAfter(Timeout.Infinite);
         if (response.StatusCode == HttpStatusCode.Unauthorized) session_token = null;
-        if (response.StatusCode == HttpStatusCode.OK) await response.Content.CopyToAsync(encrypted);
+        if (response.StatusCode != HttpStatusCode.OK) return response.StatusCode;
+
+        using Stream input = await response.Content.ReadAsStreamAsync();
+        byte[] buffer = new byte[65536];
+        while (true)
+        {
+            int read = await ReadDownloadChunk(input, buffer);
+            if (read == 0) break;
+            await encrypted.WriteAsync(buffer.AsMemory(0, read));
+        }
         return response.StatusCode;
+    }
+
+    private async Task<int> ReadDownloadChunk(Stream input, byte[] buffer)
+    {
+        using CancellationTokenSource idle = new CancellationTokenSource(download_timeout);
+        try
+        {
+            return await input.ReadAsync(buffer, idle.Token);
+        }
+        catch (OperationCanceledException ex) when (idle.IsCancellationRequested)
+        {
+            throw new TimeoutException("Скачивание остановлено. Сервер перестал передавать данные. Попробуй ещё раз.", ex);
+        }
     }
 
     public async Task<HttpStatusCode> DeleteFile(string path)
